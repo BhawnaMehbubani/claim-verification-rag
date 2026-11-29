@@ -11,8 +11,10 @@ def decide(probs: List[Dict[str, float]], relevant: List[bool],
            threshold: float = 0.5) -> Tuple[Label, float, int]:
     """Turn per-passage NLI probabilities into one label for the claim.
 
-    A passage can only count as contradicting the claim if it is relevant
-    to it. Unrelated passages often look like 'contradictions' to NLI models.
+    relevant[i] says whether passage i may vote 'contradicted'.
+    Entailment is positive evidence, so it takes priority. NLI models often
+    call a passage about a different fact a 'contradiction', so a
+    contradiction only counts when no passage entails the claim.
     Returns (label, confidence, index of the deciding passage).
     """
     n = len(probs)
@@ -27,11 +29,18 @@ def decide(probs: List[Dict[str, float]], relevant: List[bool],
     else:
         best_contra, contra = best_support, 0.0
 
-    if support >= contra and support >= threshold:
+    if support >= threshold:
         return Label.SUPPORTED, support, best_support
-    if contra > support and contra >= threshold:
+    if contra >= threshold:
         return Label.CONTRADICTED, contra, best_contra
     return Label.UNSUPPORTED, 1.0 - max(support, contra), best_support
+
+
+def contradiction_candidates(sims: List[float], min_relevance: float,
+                             margin: float) -> List[bool]:
+    """Only the passages closest to the claim may vote 'contradicted'."""
+    top = max(sims)
+    return [s >= min_relevance and s >= top - margin for s in sims]
 
 
 class NLIVerifier:
@@ -40,9 +49,10 @@ class NLIVerifier:
     def __init__(self, model_name: str = "cross-encoder/nli-deberta-v3-base",
                  embed_model: str = "sentence-transformers/all-MiniLM-L6-v2",
                  threshold: float = 0.5, min_relevance: float = 0.25,
-                 batch_size: int = 16):
+                 contra_margin: float = 0.1, batch_size: int = 16):
         self.threshold = threshold
         self.min_relevance = min_relevance
+        self.contra_margin = contra_margin
         self.batch_size = batch_size
         self.device = "mps" if torch.backends.mps.is_available() else "cpu"
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
@@ -84,7 +94,8 @@ class NLIVerifier:
         texts = [e.text for e in evidence]
         probs = self._probs(claim.text, texts)
         sims = self._relevance(claim.text, texts)
-        relevant = [s >= self.min_relevance for s in sims]
+        relevant = contradiction_candidates(
+            sims, self.min_relevance, self.contra_margin)
         label, conf, best = decide(probs, relevant, self.threshold)
         p = probs[best]
         rationale = (f"Deciding passage {evidence[best].doc_id}: "
