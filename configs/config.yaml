@@ -1,6 +1,6 @@
 llm:
   backend: groq
-  model: llama-3.3-70b-versatile   # check Groq's model list, names change
+  model: openai/gpt-oss-120b
   temperature: 0.0
-  max_tokens: 1024
+  max_tokens: 2048
   cache_dir: .cache/llm
